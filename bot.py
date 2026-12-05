@@ -179,13 +179,55 @@ async def rule_del(message: Message, bot: Bot, command: CommandObject):
     await message.reply("Правило видалено." if cur.rowcount else "Такого правила не знайшов.")
 
 
+def build_public_rules(chat_id: int) -> str:
+    # Keep all custom phrase rules created by admins with /rule_add.
+    with db() as c:
+        rows = c.execute(
+            "SELECT phrase, action, minutes FROM rules WHERE chat_id=? ORDER BY phrase",
+            (chat_id,),
+        ).fetchall()
+
+    lines = [
+        "📜 ПРАВИЛА ЧАТУ",
+        "",
+        "1. Поважайте інших учасників. Не цькуйте та не принижуйте людей.",
+        "2. Не погрожуйте учасникам чату.",
+        "3. Не флудіть і не надсилайте багато однакових повідомлень.",
+        "4. Не надсилайте запрошення в сторонні Telegram-чати.",
+        "5. Дотримуйтеся додаткових правил, встановлених адміністраторами.",
+        "",
+        "⚖️ ЯК ПРАЦЮЄ МОДЕРАЦІЯ",
+        f"• За порушення правил можуть видаватися попередження. Після {WARN_LIMIT} попереджень — мут на {AUTO_MUTE_MINUTES} хвилин.",
+        "• За серйозні порушення адміністрація може видати мут або бан.",
+        "• Легкі слова та дружні жарти самі по собі не є порушенням.",
+        "",
+        "🚫 ДОДАТКОВІ ПРАВИЛА, ДОДАНІ АДМІНАМИ",
+    ]
+
+    if rows:
+        for row in rows:
+            action = row["action"]
+            if action == "warn":
+                consequence = "попередження"
+            elif action == "mute":
+                consequence = f"мут на {row['minutes']} хв."
+            else:
+                consequence = "бан"
+            lines.append(f"• Не використовувати «{row['phrase']}» — {consequence}")
+    else:
+        lines.append("Поки додаткових заборонених фраз немає.")
+
+    lines += [
+        "",
+        "Якщо ви не згодні з покаранням або маєте питання — зверніться до адміністратора.",
+        "Переглянути правила можна командою /rules.",
+    ]
+    return "\\n".join(lines)
+
+
 @dp.message(Command("rules"))
 async def public_rules(message: Message):
-    with db() as c:
-        rows = c.execute("SELECT phrase FROM rules WHERE chat_id=? ORDER BY phrase", (message.chat.id,)).fetchall()
-    lines = [f"• Не писати «{r['phrase']}»" for r in rows]
-    lines += ["• Не флудити повідомленнями.", "• Не надсилати запрошення в сторонні Telegram-чати."]
-    await message.answer("📜 ПРАВИЛА ЧАТУ\n" + "\n".join(lines))
+    await message.answer(build_public_rules(message.chat.id))
 
 
 @dp.message(Command("warn"))
@@ -319,9 +361,9 @@ async def welcome_new_members(message: Message):
         if member.is_bot:
             continue
         await message.answer(
-            f"👋 Ласкаво просимо, {member.mention_html()}!\n"
-            "Раді бачити тебе в нашому чаті 💛\n"
-            "Ознайомся з правилами командою /rules.",
+            f"👋 Ласкаво просимо, {member.mention_html()}!\\n"
+            "Раді бачити тебе в нашому чаті 💛\\n\\n"
+            + build_public_rules(message.chat.id),
             parse_mode="HTML",
         )
 
