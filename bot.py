@@ -598,6 +598,17 @@ async def activity_giveaway_start(callback: CallbackQuery):
         "task": None,
     }
 
+    with db() as c:
+        c.execute("""
+            INSERT INTO activity_giveaway_state
+            (chat_id, active, last_user_id, last_mention, last_message_at)
+            VALUES (?, 1, NULL, NULL, NULL)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                active=1,
+                last_user_id=NULL,
+                last_mention=NULL,
+                last_message_at=NULL
+        """, (chat_id,))
     await callback.answer("Розіграш увімкнено! 🍀")
     await callback.message.answer(
         "🟢 Розіграш увімкнено! Чекаю на повідомлення учасників. "
