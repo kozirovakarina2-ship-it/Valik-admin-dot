@@ -1066,19 +1066,29 @@ async def daily_top5_scheduler(bot: Bot):
                     )
                 )
 
-               ( try:
-                    await bot.send_message(chat_id, result)
-                except Exception:
-                    logger.exception(
-                        "Could not post daily top five in chat %s",
-                        chat_id
-                    )
+                sent_ok = False
 
-            with db() as c:
-                c.execute(
-                    "INSERT OR IGNORE INTO daily_top5_sent(chat_id, day_key) VALUES(?, ?)",
-                    (chat_id, yesterday)
-                )
+                for attempt in range(3):
+                    try:
+                        await bot.send_message(chat_id, result)
+                        sent_ok = True
+                        break
+                    except Exception:
+                        logger.exception(
+                            "Could not post daily top five in chat %s",
+                            chat_id
+                        )
+                        await asyncio.sleep(10)
+
+            else:
+                sent_ok = True
+
+            if sent_ok:
+                with db() as c:
+                    c.execute(
+                        "INSERT OR IGNORE INTO daily_top5_sent(chat_id, day_key) VALUES(?, ?)",
+                        (chat_id, yesterday)
+                    )
 
         now = datetime.now(tz)
         tomorrow = now.date() + timedelta(days=1)
