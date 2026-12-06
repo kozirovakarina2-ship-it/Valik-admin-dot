@@ -687,7 +687,24 @@ def register_activity_giveaway_message(message: Message, bot: Bot):
 
     state["last_user_id"] = user.id
     state["last_mention"] = user.mention_html()
-    state["last_message_at"] = time.monotonic()
+    state["last_message_at"] = time.time()
+
+    with db() as c:
+        c.execute("""
+            INSERT INTO activity_giveaway_state
+            (chat_id, active, last_user_id, last_mention, last_message_at)
+            VALUES (?, 1, ?, ?, ?)
+            ON CONFLICT(chat_id) DO UPDATE SET
+                active=1,
+                last_user_id=excluded.last_user_id,
+                last_mention=excluded.last_mention,
+                last_message_at=excluded.last_message_at
+        """, (
+            message.chat.id,
+            user.id,
+            user.mention_html(),
+            state["last_message_at"]
+        ))
 
     old_task = state.get("task")
     if old_task and not old_task.done():
