@@ -101,6 +101,13 @@ def init_db():
             chat_id INTEGER, day_key TEXT,
             PRIMARY KEY(chat_id, day_key))""")
 
+        c.execute("""CREATE TABLE IF NOT EXISTS activity_giveaway_state(
+            chat_id INTEGER PRIMARY KEY,
+            active INTEGER DEFAULT 1,
+            last_user_id INTEGER,
+            last_mention TEXT,
+            last_message_at REAL
+        )""")
 async def is_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
     member = await bot.get_chat_member(chat_id, user_id)
     return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR)
