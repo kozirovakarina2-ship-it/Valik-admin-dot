@@ -861,7 +861,7 @@ async def moderate(message: Message, bot: Bot):
                 user.full_name[:100],
                 today
             ))
-                        c.execute("""
+            c.execute("""
                 INSERT INTO daily_message_stats
                 (chat_id, user_id, username, day_key, day_count)
                 VALUES (?, ?, ?, ?, 1)
