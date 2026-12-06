@@ -93,7 +93,9 @@ def init_db():
             chat_id INTEGER, user_id INTEGER, username TEXT,
             total_count INTEGER DEFAULT 0, day_count INTEGER DEFAULT 0,
             day_key TEXT, PRIMARY KEY(chat_id, user_id))""")
-
+        c.execute("""CREATE TABLE IF NOT EXISTS daily_top5_sent(
+            chat_id INTEGER, day_key TEXT,
+            PRIMARY KEY(chat_id, day_key))""")
 
 async def is_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
     member = await bot.get_chat_member(chat_id, user_id)
