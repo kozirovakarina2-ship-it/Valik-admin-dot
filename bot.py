@@ -1152,7 +1152,41 @@ async def daily_top5_scheduler(bot: Bot):
 async def main():
     init_db()
     bot = Bot(TOKEN)
+    # Відновлення розіграшу за останнім повідомленням
+    with db() as c:
+        activity_rows = c.execute(
+            """SELECT chat_id, last_user_id, last_mention,
+            last_message_at FROM activity_giveaway_state
+            WHERE active=1"""
+        ).fetchall()
 
+        regular_rows = c.execute(
+            "SELECT id, chat_id, ends_at FROM giveaways WHERE active=1"
+        ).fetchall()
+
+    for row in activity_rows:
+        chat_id = row["chat_id"]
+        last_message_at = row["last_message_at"]
+
+        activity_giveaways[chat_id] = {
+            "active": True,
+            "last_user_id": row["last_user_id"],
+            "last_mention": row["last_mention"],
+            "last_message_at": last_message_at,
+            "task": None,
+        }
+
+        if last_message_at is not None:
+            activity_giveaways[chat_id]["task"] = asyncio.create_task(
+                activity_giveaway_timer(bot, chat_id, last_message_at)
+            )
+
+    # Відновлення звичайних розіграшів
+    for row in regular_rows:
+        remaining = max(0, row["ends_at"] - int(time.time()))
+        asyncio.create_task(
+            finish_giveaway(bot, row["id"], row["chat_id"], remaining)
+        )
     # Список команд для учасників групи.
     # Адмінські команди все одно перевіряють права.
     await bot.set_my_commands(
