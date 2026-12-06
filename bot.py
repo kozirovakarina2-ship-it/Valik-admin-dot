@@ -795,13 +795,12 @@ async def giveaway_end(message: Message, bot: Bot):
             (int(time.time()), g["id"])
         )
 
-        asyncio.create_task(
+    asyncio.create_task(
         finish_giveaway(bot, g["id"], message.chat.id, 0)
     )
 
     await message.reply("Розіграш завершую просто зараз! 🏆")
-    )
-
+    
 
 @dp.message(F.new_chat_members)
 async def welcome_new_members(message: Message):
