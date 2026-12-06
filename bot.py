@@ -1032,7 +1032,7 @@ async def daily_top5_scheduler(bot: Bot):
 
         with db() as c:
             chats = c.execute(
-                "SELECT DISTINCT chat_id FROM message_stats WHERE day_key=?",
+                "SELECT DISTINCT chat_id FROM daily_message_stats WHERE day_key=?",
                 (yesterday,)
             ).fetchall()
 
@@ -1048,11 +1048,12 @@ async def daily_top5_scheduler(bot: Bot):
                 if sent:
                     continue
 
-                rows = c.execute(
-                    """SELECT username, day_count
-                       FROM message_stats
+                                    """SELECT username, day_count
+                       FROM daily_message_stats
                        WHERE chat_id=? AND day_key=? AND day_count>0
                        ORDER BY day_count DESC LIMIT 5""",
+             rows = c.execute(
+                    
                     (chat_id, yesterday)
                 ).fetchall()
 
