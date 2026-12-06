@@ -641,21 +641,31 @@ async def activity_giveaway_timer(
     last_message_at: float
 ):
     try:
-        await asyncio.sleep(ACTIVITY_GIVEAWAY_SECONDS)
+        remaining = max(
+            0,
+            ACTIVITY_GIVEAWAY_SECONDS - (time.time() - last_message_at)
+        )
+        await asyncio.sleep(remaining)
 
-        state = activity_giveaways.get(chat_id)
+        with db() as c:
+            state = c.execute(
+                """SELECT active, last_user_id, last_mention,
+                last_message_at FROM activity_giveaway_state
+                WHERE chat_id=?""",
+                (chat_id,)
+            ).fetchone()
 
-        if (
-            not state
-            or not state.get("active")
-            or state.get("last_message_at") != last_message_at
-        ):
-            return
+            if not state or not state[0] or state[3] != last_message_at:
+                return
 
-        user_id = state.get("last_user_id")
-        mention = state.get("last_mention")
+            user_id = state[1]
+            mention = state[2]
 
-        state["active"] = False
+            c.execute(
+                "UPDATE activity_giveaway_state SET active=0 WHERE chat_id=?",
+                (chat_id,)
+            )
+
         activity_giveaways.pop(chat_id, None)
 
         if user_id and mention:
