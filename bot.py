@@ -1066,7 +1066,7 @@ async def daily_top5_scheduler(bot: Bot):
                     )
                 )
 
-                try:
+               ( try:
                     await bot.send_message(chat_id, result)
                 except Exception:
                     logger.exception(
