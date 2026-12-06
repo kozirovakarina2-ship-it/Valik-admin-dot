@@ -861,7 +861,19 @@ async def moderate(message: Message, bot: Bot):
                 user.full_name[:100],
                 today
             ))
-
+                        c.execute("""
+                INSERT INTO daily_message_stats
+                (chat_id, user_id, username, day_key, day_count)
+                VALUES (?, ?, ?, ?, 1)
+                ON CONFLICT(chat_id, user_id, day_key) DO UPDATE SET
+                    username=excluded.username,
+                    day_count=daily_message_stats.day_count+1
+            """, (
+                message.chat.id,
+                user.id,
+                user.full_name[:100],
+                today
+            ))
     # Оновлюємо таймер розіграшу.
     register_activity_giveaway_message(message, bot)
 
