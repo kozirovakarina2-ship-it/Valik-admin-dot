@@ -1010,6 +1010,72 @@ async def daily_top5_scheduler(bot: Bot):
     tz = ZoneInfo("Europe/Kyiv")
 
     while True:
+        yesterday = (
+            datetime.now(tz).date() - timedelta(days=1)
+        ).isoformat()
+
+        with db() as c:
+            chats = c.execute(
+                "SELECT DISTINCT chat_id FROM message_stats WHERE day_key=?",
+                (yesterday,)
+            ).fetchall()
+
+        for chat in chats:
+            chat_id = chat["chat_id"]
+
+            with db() as c:
+                sent = c.execute(
+                    "SELECT 1 FROM daily_top5_sent WHERE chat_id=? AND day_key=?",
+                    (chat_id, yesterday)
+                ).fetchone()
+
+                if sent:
+                    continue
+
+                rows = c.execute(
+                    """SELECT username, day_count
+                       FROM message_stats
+                       WHERE chat_id=? AND day_key=? AND day_count>0
+                       ORDER BY day_count DESC LIMIT 5""",
+                    (chat_id, yesterday)
+                ).fetchall()
+
+            if rows:
+                result = (
+                    "🏆 ТОП-5 НАЙАКТИВНІШИХ ЗА ВЧОРА\n\n"
+                    + "\n".join(
+                        f"{i}. {row['username']} — "
+                        f"{row['day_count']} повідомлень"
+                        for i, row in enumerate(rows, 1)
+                    )
+                )
+
+                try:
+                    await bot.send_message(chat_id, result)
+                except Exception:
+                    logger.exception(
+                        "Could not post daily top five in chat %s",
+                        chat_id
+                    )
+
+            with db() as c:
+                c.execute(
+                    "INSERT OR IGNORE INTO daily_top5_sent(chat_id, day_key) VALUES(?, ?)",
+                    (chat_id, yesterday)
+                )
+
+        now = datetime.now(tz)
+        tomorrow = now.date() + timedelta(days=1)
+        midnight = datetime.combine(
+            tomorrow, datetime.min.time(), tzinfo=tz
+        )
+
+        await asyncio.sleep(
+            max(1, (midnight - now).total_seconds())
+        )
+    tz = ZoneInfo("Europe/Kyiv")
+
+    while True:
         now = datetime.now(tz)
         tomorrow = now.date() + timedelta(days=1)
         midnight = datetime.combine(
