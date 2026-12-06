@@ -639,7 +639,11 @@ async def activity_giveaway_stop(callback: CallbackQuery):
         task.cancel()
 
     activity_giveaways.pop(chat_id, None)
-
+    with db() as c:
+        c.execute(
+            "UPDATE activity_giveaway_state SET active=0 WHERE chat_id=?",
+            (chat_id,)
+        )
     await callback.answer("Розіграш вимкнено.")
     await callback.message.answer(
         "⏹ Адміністратор вимкнув розіграш. Переможця не визначено."
