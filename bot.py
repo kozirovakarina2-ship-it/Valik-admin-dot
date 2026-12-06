@@ -7,6 +7,7 @@ from collections import defaultdict, deque
 import json
 import logging
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatMemberStatus
@@ -25,18 +26,16 @@ if not TOKEN:
 
 DB = "bot_data.sqlite3"
 dp = Dispatcher()
-# Anti-flood: keep recent message timestamps per user in each chat.
 recent_messages = defaultdict(deque)
 last_flood_warning = {}
-FLOOD_LIMIT = 5       # 5 messages
-FLOOD_WINDOW = 8      # within 8 seconds
+FLOOD_LIMIT = 5
+FLOOD_WINDOW = 8
 WARN_LIMIT = 3
 AUTO_MUTE_MINUTES = 10
 AI_MODEL = os.getenv("MODERATION_MODEL", "gpt-6-luna")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "").strip()
 ai_client = AsyncOpenAI(api_key=OPENAI_API_KEY, timeout=15.0, max_retries=0) if OPENAI_API_KEY else None
 chat_context = defaultdict(lambda: deque(maxlen=8))
-# Button-controlled inactivity giveaway: the last person to write wins after 3 quiet minutes.
 activity_giveaways = {}
 ACTIVITY_GIVEAWAY_SECONDS = 180
 logging.basicConfig(level=logging.INFO)
@@ -90,6 +89,10 @@ def init_db():
         c.execute("""CREATE TABLE IF NOT EXISTS entries(
             giveaway_id INTEGER, user_id INTEGER, username TEXT,
             PRIMARY KEY(giveaway_id, user_id))""")
+        c.execute("""CREATE TABLE IF NOT EXISTS message_stats(
+            chat_id INTEGER, user_id INTEGER, username TEXT,
+            total_count INTEGER DEFAULT 0, day_count INTEGER DEFAULT 0,
+            day_key TEXT, PRIMARY KEY(chat_id, user_id))""")
 
 
 async def is_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
@@ -136,9 +139,7 @@ async def add_warning(bot: Bot, chat_id: int, user_id: int, mention: str, reason
             chat_id, f"⚠️ {mention}, попередження {count}/{WARN_LIMIT}. Причина: {reason}.",
             parse_mode="HTML",
         )
-
-
-async def analyze_with_ai(chat_id: int, current_text: str):
+        async def analyze_with_ai(chat_id: int, current_text: str):
     """Return a context-aware moderation decision; None if AI is not configured/fails."""
     if ai_client is None:
         return None
@@ -174,7 +175,6 @@ async def apply_ai_decision(message: Message, bot: Bot, action: str, reason: str
     if not user:
         return
     mention = user.mention_html()
-    # Never issue a ban from an uncertain model decision.
     if action == "ban" and confidence != "high":
         action = "review"
     if action == "ignore":
@@ -269,31 +269,38 @@ async def rule_add(message: Message, bot: Bot, command: CommandObject):
     phrase, spec = [x.strip() for x in raw.split("|", 1)]
     bits = spec.lower().split()
     if not phrase or not bits or bits[0] not in {"warn", "mute", "ban"}:
-        await message.reply("Дія має бути warn, mute 10 або ban.")
+        await message.reply("Дія має бути warn, mute або ban.")
         return
-    action, minutes = bits[0], 10
+    action = bits[0]
+    minutes = 10
     if action == "mute":
-        try: minutes = max(1, min(10080, int(bits[1])))
+        try:
+            minutes = max(1, min(10080, int(bits[1])))
         except (IndexError, ValueError):
-            await message.reply("Для муту вкажи хвилини: mute 10")
+            await message.reply("Для mute вкажи тривалість, наприклад: /rule_add фраза | mute 10")
             return
     with db() as c:
-        c.execute("INSERT OR REPLACE INTO rules(chat_id,phrase,action,minutes) VALUES(?,?,?,?)",
-                  (message.chat.id, phrase.lower(), action, minutes))
-    await message.reply(f"✅ Правило додано: «{phrase}» → {action}" + (f" на {minutes} хв." if action == "mute" else ""))
+        c.execute(
+            "INSERT INTO rules(chat_id,phrase,action,minutes) VALUES(?,?,?,?) "
+            "ON CONFLICT(chat_id,phrase) DO UPDATE SET action=excluded.action, minutes=excluded.minutes",
+            (message.chat.id, phrase.lower(), action, minutes),
+        )
+    await message.reply(f"Правило додано: «{phrase}» — {action}" + (f" {minutes} хв." if action == "mute" else ""))
 
 
 @dp.message(Command("rule_list"))
 async def rule_list(message: Message, bot: Bot):
     if not await require_admin(message, bot): return
     with db() as c:
-        rows = c.execute("SELECT phrase,action,minutes FROM rules WHERE chat_id=? ORDER BY phrase",
-                         (message.chat.id,)).fetchall()
+        rows = c.execute("SELECT phrase,action,minutes FROM rules WHERE chat_id=? ORDER BY phrase", (message.chat.id,)).fetchall()
     if not rows:
-        await message.reply("Правил поки немає.")
-    else:
-        lines = [f"• {r['phrase']} → {r['action']}" + (f" {r['minutes']} хв." if r['action'] == "mute" else "") for r in rows]
-        await message.reply("Правила чату:\n" + "\n".join(lines))
+        await message.reply("Додаткових правил поки немає.")
+        return
+    lines = ["📋 ДОДАТКОВІ ПРАВИЛА:"]
+    for row in rows:
+        extra = f" на {row['minutes']} хв." if row["action"] == "mute" else ""
+        lines.append(f"• {row['phrase']} — {row['action']}{extra}")
+    await message.reply("\n".join(lines))
 
 
 @dp.message(Command("rule_del"))
@@ -309,25 +316,18 @@ async def rule_del(message: Message, bot: Bot, command: CommandObject):
 
 
 def build_public_rules(chat_id: int) -> str:
-    # Public rules include the fixed chat rules and all admin-added phrase rules.
     with db() as c:
-        rows = c.execute(
-            "SELECT phrase, action, minutes FROM rules WHERE chat_id=? ORDER BY phrase",
-            (chat_id,),
-        ).fetchall()
-
+        rows = c.execute("SELECT phrase,action,minutes FROM rules WHERE chat_id=? ORDER BY phrase", (chat_id,)).fetchall()
     lines = [
         "📜 ПРАВИЛА ЧАТУ",
         "",
-        "1. Повага до учасників. Заборонені цькування, приниження та навмисні образи інших людей.",
-        "2. Погрози. Заборонено погрожувати учасникам чату.",
-        "3. Флуд і спам. Не надсилайте багато однакових повідомлень та не засмічуйте чат.",
-        "4. Сторонні чати. Заборонено надсилати запрошення та посилання на сторонні Telegram-чати без дозволу адміністрації.",
-        "5. Додаткові правила. Учасники зобов'язані дотримуватися правил, які встановлює адміністрація.",
+        "1. Поважайте інших учасників. Заборонені образи, цькування та приниження.",
+        "2. Не погрожуйте учасникам і не провокуйте конфлікти.",
+        "3. Не спамте повідомленнями та не флудіть.",
+        "4. Не надсилайте запрошення в сторонні Telegram-чати.",
+        "5. Дотримуйтеся вказівок адміністрації.",
         "",
-        "⚖️ СИСТЕМА ПОКАРАНЬ",
-        "• За незначні порушення — попередження.",
-        f"• Після {WARN_LIMIT} попереджень — мут на {AUTO_MUTE_MINUTES} хвилин.",
+        f"⚠️ Після {WARN_LIMIT} попереджень — мут на {AUTO_MUTE_MINUTES} хвилин.",
         "• За серйозні порушення — мут або бан залежно від ситуації.",
         "• Дружні жарти та окремі лайливі слова самі по собі не вважаються порушенням.",
         "",
@@ -353,8 +353,7 @@ def build_public_rules(chat_id: int) -> str:
         "Переглянути правила можна командою /rules.",
     ]
     return "\n".join(lines)
-
-
+    
 @dp.message(Command("rules"))
 async def public_rules(message: Message):
     await message.answer(build_public_rules(message.chat.id))
@@ -362,7 +361,8 @@ async def public_rules(message: Message):
 
 @dp.message(Command("warn"))
 async def manual_warn(message: Message, bot: Bot):
-    if not await require_admin(message, bot): return
+    if not await require_admin(message, bot):
+        return
     target = message.reply_to_message.from_user if message.reply_to_message else None
     if not target:
         await message.reply("Використай /warn відповіддю на повідомлення учасника.")
@@ -370,69 +370,169 @@ async def manual_warn(message: Message, bot: Bot):
     if await is_admin(bot, message.chat.id, target.id):
         await message.reply("Адміністраторів не можна попереджати цією командою.")
         return
-    await add_warning(bot, message.chat.id, target.id, target.mention_html(), "попередження від адміністратора")
+    await add_warning(
+        bot, message.chat.id, target.id,
+        target.mention_html(), "попередження від адміністратора"
+    )
 
 
 @dp.message(Command("warnings"))
 async def warnings_cmd(message: Message, bot: Bot):
-    if not await require_admin(message, bot): return
+    if not await require_admin(message, bot):
+        return
     target = message.reply_to_message.from_user if message.reply_to_message else None
     if not target:
         await message.reply("Використай /warnings відповіддю на повідомлення учасника.")
         return
     with db() as c:
-        row = c.execute("SELECT count FROM warnings WHERE chat_id=? AND user_id=?", (message.chat.id, target.id)).fetchone()
-    await message.reply(f"⚠️ {target.mention_html()}: {row['count'] if row else 0}/{WARN_LIMIT} активних попереджень.", parse_mode="HTML")
+        row = c.execute(
+            "SELECT count FROM warnings WHERE chat_id=? AND user_id=?",
+            (message.chat.id, target.id)
+        ).fetchone()
+    await message.reply(
+        f"⚠️ {target.mention_html()}: "
+        f"{row['count'] if row else 0}/{WARN_LIMIT} активних попереджень.",
+        parse_mode="HTML"
+    )
 
 
 @dp.message(Command("resetwarns"))
 async def reset_warns(message: Message, bot: Bot):
-    if not await require_admin(message, bot): return
+    if not await require_admin(message, bot):
+        return
     target = message.reply_to_message.from_user if message.reply_to_message else None
     if not target:
         await message.reply("Використай /resetwarns відповіддю на повідомлення учасника.")
         return
     with db() as c:
-        c.execute("DELETE FROM warnings WHERE chat_id=? AND user_id=?", (message.chat.id, target.id))
+        c.execute(
+            "DELETE FROM warnings WHERE chat_id=? AND user_id=?",
+            (message.chat.id, target.id)
+        )
     await message.reply("Лічильник попереджень скинуто.")
 
 
 @dp.message(Command("stats"))
 async def stats(message: Message, bot: Bot):
-    if not await require_admin(message, bot): return
-    with db() as c:
-        total = c.execute("SELECT COUNT(*) AS n FROM moderation_log WHERE chat_id=?", (message.chat.id,)).fetchone()["n"]
-        warned = c.execute("SELECT COUNT(*) AS n FROM warnings WHERE chat_id=? AND count>0", (message.chat.id,)).fetchone()["n"]
-        rules = c.execute("SELECT COUNT(*) AS n FROM rules WHERE chat_id=?", (message.chat.id,)).fetchone()["n"]
-    await message.reply(f"📊 Статистика Валика\nПорушень зафіксовано: {total}\nУчасників з активними попередженнями: {warned}\nПравил-фраз: {rules}")
+    if not message.from_user:
+        return
 
+    today = datetime.now(ZoneInfo("Europe/Kyiv")).date().isoformat()
+
+    with db() as c:
+        own = c.execute(
+            "SELECT total_count, day_count, day_key FROM message_stats WHERE chat_id=? AND user_id=?",
+            (message.chat.id, message.from_user.id),
+        ).fetchone()
+
+        top = c.execute(
+            """SELECT username, day_count FROM message_stats
+               WHERE chat_id=? AND day_key=? AND day_count>0
+               ORDER BY day_count DESC LIMIT 5""",
+            (message.chat.id, today),
+        ).fetchall()
+
+        total = c.execute(
+            "SELECT COUNT(*) AS n FROM moderation_log WHERE chat_id=?",
+            (message.chat.id,)
+        ).fetchone()["n"]
+
+        warned = c.execute(
+            "SELECT COUNT(*) AS n FROM warnings WHERE chat_id=? AND count>0",
+            (message.chat.id,)
+        ).fetchone()["n"]
+
+        rules = c.execute(
+            "SELECT COUNT(*) AS n FROM rules WHERE chat_id=?",
+            (message.chat.id,)
+        ).fetchone()["n"]
+
+    my_total = own["total_count"] if own else 0
+    my_today = own["day_count"] if own and own["day_key"] == today else 0
+
+    lines = [
+        "📊 СТАТИСТИКА ЧАТУ",
+        "",
+        f"Твої повідомлення сьогодні: {my_today}",
+        f"Усього твоїх повідомлень: {my_total}",
+        "",
+        "🏆 ТОП-5 АКТИВНИХ СЬОГОДНІ",
+    ]
+
+    if top:
+        lines.extend(
+            f"{i}. {row['username']} — {row['day_count']} повідомлень"
+            for i, row in enumerate(top, 1)
+        )
+    else:
+        lines.append("Поки повідомлень немає.")
+
+    lines += [
+        "",
+        "🛡 МОДЕРАЦІЯ",
+        f"Зафіксовано порушень: {total}",
+        f"Учасників з активними попередженнями: {warned}",
+        f"Додаткових правил-фраз: {rules}",
+    ]
+
+    await message.reply("\n".join(lines))
 
 @dp.message(Command("giveaway"))
 async def giveaway(message: Message, bot: Bot, command: CommandObject):
-    if not await require_admin(message, bot): return
+    if not await require_admin(message, bot):
+        return
+
     raw = (command.args or "").strip()
     if "|" not in raw:
         await message.reply("Формат: /giveaway 60 | 5 USDT")
         return
+
     seconds_s, prize = [x.strip() for x in raw.split("|", 1)]
-    try: seconds = max(30, min(604800, int(seconds_s)))
+
+    try:
+        seconds = max(30, min(604800, int(seconds_s)))
     except ValueError:
         await message.reply("Вкажи тривалість у секундах, мінімум 30.")
         return
+
     if not prize:
         await message.reply("Вкажи приз.")
         return
+
     ends = int(time.time()) + seconds
+
     with db() as c:
-        active = c.execute("SELECT id FROM giveaways WHERE chat_id=? AND active=1", (message.chat.id,)).fetchone()
+        active = c.execute(
+            "SELECT id FROM giveaways WHERE chat_id=? AND active=1",
+            (message.chat.id,)
+        ).fetchone()
+
         if active:
-            await message.reply("У цьому чаті вже є активний розіграш. Заверши його командою /giveaway_end.")
+            await message.reply(
+                "У цьому чаті вже є активний розіграш. Заверши його командою /giveaway_end."
+            )
             return
-        cur = c.execute("INSERT INTO giveaways(chat_id,prize,ends_at,active) VALUES(?,?,?,1)",
-                        (message.chat.id, prize, ends))
+
+        cur = c.execute(
+            "INSERT INTO giveaways(chat_id,prize,ends_at,active) VALUES(?,?,?,1)",
+            (message.chat.id, prize, ends)
+        )
         gid = cur.lastrowid
-    kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🎟 Взяти участь", callback_data=f"join:{gid}")]])
-    await message.answer(f"🎉 РОЗІГРАШ!\nПриз: {prize}\nНатискай кнопку, щоб узяти участь.\nТривалість: {seconds} секунд.", reply_markup=kb)
+
+    kb = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="🎟 Взяти участь",
+            callback_data=f"join:{gid}"
+        )]
+    ])
+
+    await message.answer(
+        f"🎉 РОЗІГРАШ!\nПриз: {prize}\n"
+        f"Натискай кнопку, щоб узяти участь.\n"
+        f"Тривалість: {seconds} секунд.",
+        reply_markup=kb
+    )
+
     asyncio.create_task(finish_giveaway(bot, gid, message.chat.id, seconds))
 
 
@@ -440,10 +540,18 @@ async def giveaway(message: Message, bot: Bot, command: CommandObject):
 async def activity_giveaway_panel(message: Message, bot: Bot):
     if not await require_admin(message, bot):
         return
+
     keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="▶️ Увімкнути розіграш", callback_data="activity_start")],
-        [InlineKeyboardButton(text="⏹ Вимкнути розіграш", callback_data="activity_stop")],
+        [InlineKeyboardButton(
+            text="▶️ Увімкнути розіграш",
+            callback_data="activity_start"
+        )],
+        [InlineKeyboardButton(
+            text="⏹ Вимкнути розіграш",
+            callback_data="activity_stop"
+        )],
     ])
+
     await message.answer(
         "🎉 РОЗІГРАШ ЗА ОСТАННІМ ПОВІДОМЛЕННЯМ\n\n"
         "Натисни «Увімкнути». Валік стежитиме, хто останнім напише в чаті. "
@@ -456,128 +564,240 @@ async def activity_giveaway_panel(message: Message, bot: Bot):
 @dp.callback_query(F.data == "activity_start")
 async def activity_giveaway_start(callback: CallbackQuery):
     chat_id = callback.message.chat.id
+
     if not await is_admin(callback.bot, chat_id, callback.from_user.id):
-        await callback.answer("Кнопка доступна лише адміністраторам.", show_alert=True)
+        await callback.answer(
+            "Кнопка доступна лише адміністраторам.",
+            show_alert=True
+        )
         return
+
     current = activity_giveaways.get(chat_id)
     if current and current.get("active"):
         await callback.answer("Розіграш уже увімкнений.", show_alert=True)
         return
+
     activity_giveaways[chat_id] = {
-        "active": True, "last_user_id": None, "last_mention": None,
-        "last_message_at": None, "task": None,
+        "active": True,
+        "last_user_id": None,
+        "last_mention": None,
+        "last_message_at": None,
+        "task": None,
     }
+
     await callback.answer("Розіграш увімкнено! 🍀")
-    await callback.message.answer("🟢 Розіграш увімкнено! Чекаю на повідомлення учасників. Переможець визначиться після 3 хвилин тиші.")
+    await callback.message.answer(
+        "🟢 Розіграш увімкнено! Чекаю на повідомлення учасників. "
+        "Переможець визначиться після 3 хвилин тиші."
+    )
 
 
 @dp.callback_query(F.data == "activity_stop")
 async def activity_giveaway_stop(callback: CallbackQuery):
     chat_id = callback.message.chat.id
+
     if not await is_admin(callback.bot, chat_id, callback.from_user.id):
-        await callback.answer("Кнопка доступна лише адміністраторам.", show_alert=True)
+        await callback.answer(
+            "Кнопка доступна лише адміністраторам.",
+            show_alert=True
+        )
         return
+
     state = activity_giveaways.get(chat_id)
     if not state or not state.get("active"):
         await callback.answer("Активного розіграшу немає.", show_alert=True)
         return
+
     state["active"] = False
     task = state.get("task")
+
     if task and not task.done():
         task.cancel()
+
     activity_giveaways.pop(chat_id, None)
+
     await callback.answer("Розіграш вимкнено.")
-    await callback.message.answer("⏹ Адміністратор вимкнув розіграш. Переможця не визначено.")
+    await callback.message.answer(
+        "⏹ Адміністратор вимкнув розіграш. Переможця не визначено."
+    )
 
 
-async def activity_giveaway_timer(bot: Bot, chat_id: int, last_message_at: float):
+async def activity_giveaway_timer(
+    bot: Bot,
+    chat_id: int,
+    last_message_at: float
+):
     try:
         await asyncio.sleep(ACTIVITY_GIVEAWAY_SECONDS)
+
         state = activity_giveaways.get(chat_id)
-        if not state or not state.get("active") or state.get("last_message_at") != last_message_at:
+
+        if (
+            not state
+            or not state.get("active")
+            or state.get("last_message_at") != last_message_at
+        ):
             return
+
         user_id = state.get("last_user_id")
         mention = state.get("last_mention")
+
         state["active"] = False
         activity_giveaways.pop(chat_id, None)
+
         if user_id and mention:
             await bot.send_message(
                 chat_id,
-                f"🏆 РОЗІГРАШ ЗАВЕРШЕНО!\n\nПереможець — {mention}!\nВітаємо! 🎉",
+                f"🏆 РОЗІГРАШ ЗАВЕРШЕНО!\n\n"
+                f"Переможець — {mention}!\nВітаємо! 🎉",
                 parse_mode="HTML",
             )
         else:
-            await bot.send_message(chat_id, "Розіграш завершено, але учасник для визначення переможця не знайшовся.")
+            await bot.send_message(
+                chat_id,
+                "Розіграш завершено, але учасник для визначення переможця не знайшовся."
+            )
+
     except asyncio.CancelledError:
         return
-
 
 def register_activity_giveaway_message(message: Message, bot: Bot):
     state = activity_giveaways.get(message.chat.id)
     user = message.from_user
+
     if not state or not state.get("active") or not user or user.is_bot:
         return
+
     raw = (message.text or message.caption or "").strip()
     if raw.startswith("/"):
         return
+
     state["last_user_id"] = user.id
     state["last_mention"] = user.mention_html()
     state["last_message_at"] = time.monotonic()
+
     old_task = state.get("task")
     if old_task and not old_task.done():
         old_task.cancel()
+
     state["task"] = asyncio.create_task(
-        activity_giveaway_timer(bot, message.chat.id, state["last_message_at"])
+        activity_giveaway_timer(
+            bot, message.chat.id, state["last_message_at"]
+        )
     )
 
 
 @dp.callback_query(F.data.startswith("join:"))
 async def join_giveaway(callback: CallbackQuery):
     gid = int(callback.data.split(":")[1])
+
     with db() as c:
-        g = c.execute("SELECT * FROM giveaways WHERE id=? AND active=1", (gid,)).fetchone()
+        g = c.execute(
+            "SELECT * FROM giveaways WHERE id=? AND active=1",
+            (gid,)
+        ).fetchone()
+
         if not g or g["ends_at"] <= int(time.time()):
-            await callback.answer("Цей розіграш уже завершено.", show_alert=True)
+            await callback.answer(
+                "Цей розіграш уже завершено.",
+                show_alert=True
+            )
             return
-        c.execute("INSERT OR IGNORE INTO entries(giveaway_id,user_id,username) VALUES(?,?,?)",
-                  (gid, callback.from_user.id, callback.from_user.username or callback.from_user.full_name))
+
+        c.execute(
+            "INSERT OR IGNORE INTO entries(giveaway_id,user_id,username) VALUES(?,?,?)",
+            (
+                gid,
+                callback.from_user.id,
+                callback.from_user.username or callback.from_user.full_name
+            )
+        )
+
     await callback.answer("Ти береш участь! 🍀", show_alert=True)
 
 
-async def finish_giveaway(bot: Bot, gid: int, chat_id: int, delay: int):
+async def finish_giveaway(
+    bot: Bot,
+    gid: int,
+    chat_id: int,
+    delay: int
+):
     await asyncio.sleep(delay)
+
     with db() as c:
-        g = c.execute("SELECT * FROM giveaways WHERE id=? AND active=1", (gid,)).fetchone()
-        if not g: return
-        entries = c.execute("SELECT user_id,username FROM entries WHERE giveaway_id=?", (gid,)).fetchall()
+        g = c.execute(
+            "SELECT * FROM giveaways WHERE id=? AND active=1",
+            (gid,)
+        ).fetchone()
+
+        if not g:
+            return
+
+        entries = c.execute(
+            "SELECT user_id,username FROM entries WHERE giveaway_id=?",
+            (gid,)
+        ).fetchall()
+
         if entries:
             import random
             winner = random.choice(entries)
-            c.execute("UPDATE giveaways SET active=0,winner_id=? WHERE id=?", (winner["user_id"], gid))
+            c.execute(
+                "UPDATE giveaways SET active=0,winner_id=? WHERE id=?",
+                (winner["user_id"], gid)
+            )
         else:
             winner = None
-            c.execute("UPDATE giveaways SET active=0 WHERE id=?", (gid,))
+            c.execute(
+                "UPDATE giveaways SET active=0 WHERE id=?",
+                (gid,)
+            )
+
     if winner:
         try:
-            member = await bot.get_chat_member(chat_id, winner["user_id"])
+            member = await bot.get_chat_member(
+                chat_id, winner["user_id"]
+            )
             mention = member.user.mention_html()
         except Exception:
             mention = winner["username"]
-        await bot.send_message(chat_id, f"🏆 РОЗІГРАШ ЗАВЕРШЕНО!\nПриз: {g['prize']}\nПереможець: {mention}", parse_mode="HTML")
+
+        await bot.send_message(
+            chat_id,
+            f"🏆 РОЗІГРАШ ЗАВЕРШЕНО!\n"
+            f"Приз: {g['prize']}\n"
+            f"Переможець: {mention}",
+            parse_mode="HTML"
+        )
     else:
-        await bot.send_message(chat_id, "Розіграш завершено, але учасників не було.")
+        await bot.send_message(
+            chat_id,
+            "Розіграш завершено, але учасників не було."
+        )
 
 
 @dp.message(Command("giveaway_end"))
 async def giveaway_end(message: Message, bot: Bot):
-    if not await require_admin(message, bot): return
+    if not await require_admin(message, bot):
+        return
+
     with db() as c:
-        g = c.execute("SELECT id FROM giveaways WHERE chat_id=? AND active=1 ORDER BY id DESC LIMIT 1", (message.chat.id,)).fetchone()
+        g = c.execute(
+            "SELECT id FROM giveaways WHERE chat_id=? AND active=1 ORDER BY id DESC LIMIT 1",
+            (message.chat.id,)
+        ).fetchone()
+
         if not g:
             await message.reply("Активного розіграшу немає.")
             return
-        c.execute("UPDATE giveaways SET ends_at=? WHERE id=?", (int(time.time()), g["id"]))
-    await message.reply("Завершую розіграш. Зачекай кілька секунд.")
+
+        c.execute(
+            "UPDATE giveaways SET ends_at=? WHERE id=?",
+            (int(time.time()), g["id"])
+        )
+
+    await message.reply(
+        "Завершую розіграш. Зачекай кілька секунд."
+    )
 
 
 @dp.message(F.new_chat_members)
@@ -585,6 +805,7 @@ async def welcome_new_members(message: Message):
     for member in message.new_chat_members:
         if member.is_bot:
             continue
+
         await message.answer(
             f"👋 Ласкаво просимо, {member.mention_html()}!\n"
             "Раді бачити тебе в нашому чаті 💛\n\n"
@@ -596,14 +817,44 @@ async def welcome_new_members(message: Message):
 @dp.message(F.chat.type.in_({"group", "supergroup"}))
 async def moderate(message: Message, bot: Bot):
     user = message.from_user
+
     if not user or user.is_bot:
         return
 
     raw_text = (message.text or message.caption or "").strip()
-    if raw_text and not raw_text.startswith("/"):
-        chat_context[message.chat.id].append(f"{user.full_name}: {raw_text[:500]}")
 
-    # Any participant's ordinary message resets the 3-minute inactivity countdown.
+    if raw_text and not raw_text.startswith("/"):
+        chat_context[message.chat.id].append(
+            f"{user.full_name}: {raw_text[:500]}"
+        )
+
+        # Рахуємо звичайні повідомлення для статистики.
+        today = datetime.now(
+            ZoneInfo("Europe/Kyiv")
+        ).date().isoformat()
+
+        with db() as c:
+            c.execute("""
+                INSERT INTO message_stats
+                (chat_id, user_id, username, total_count, day_count, day_key)
+                VALUES (?, ?, ?, 1, 1, ?)
+                ON CONFLICT(chat_id, user_id) DO UPDATE SET
+                    username=excluded.username,
+                    total_count=message_stats.total_count+1,
+                    day_count=CASE
+                        WHEN message_stats.day_key=excluded.day_key
+                        THEN message_stats.day_count+1
+                        ELSE 1
+                    END,
+                    day_key=excluded.day_key
+            """, (
+                message.chat.id,
+                user.id,
+                user.full_name[:100],
+                today
+            ))
+
+    # Оновлюємо таймер розіграшу.
     register_activity_giveaway_message(message, bot)
 
     try:
@@ -612,100 +863,267 @@ async def moderate(message: Message, bot: Bot):
     except Exception:
         pass
 
-    # Anti-flood: 5 messages in 8 seconds.
+    # Захист від флуду: 5 повідомлень за 8 секунд.
     key = (message.chat.id, user.id)
     now = time.monotonic()
     queue = recent_messages[key]
     queue.append(now)
+
     while queue and now - queue[0] > FLOOD_WINDOW:
         queue.popleft()
+
     if len(queue) >= FLOOD_LIMIT:
         try:
             await message.delete()
         except (TelegramBadRequest, TelegramForbiddenError):
             pass
+
         last = last_flood_warning.get(key, 0)
+
         if now - last > FLOOD_WINDOW:
             last_flood_warning[key] = now
-            await add_warning(bot, message.chat.id, user.id, user.mention_html(), "флуд")
+            await add_warning(
+                bot, message.chat.id, user.id,
+                user.mention_html(), "флуд"
+            )
+
         queue.clear()
         return
 
     text = raw_text.lower()
+
     if not text:
         return
 
-    # Delete Telegram group/channel invite links (not ordinary website links).
-    invite_pattern = r"(?:https?://)?(?:www\.)?(?:t\.me/\+|t\.me/joinchat/|telegram\.me/joinchat/)"
+    # Видаляємо запрошення в сторонні Telegram-чати.
+    invite_pattern = (
+        r"(?:https?://)?(?:www\.)?"
+        r"(?:t\.me/\+|t\.me/joinchat/|telegram\.me/joinchat/)"
+    )
+
     if re.search(invite_pattern, text):
         try:
             await message.delete()
         except (TelegramBadRequest, TelegramForbiddenError):
             pass
-        await add_warning(bot, message.chat.id, user.id, user.mention_html(), "запрошення в сторонній Telegram-чат")
+
+        await add_warning(
+            bot, message.chat.id, user.id,
+            user.mention_html(),
+            "запрошення в сторонній Telegram-чат"
+        )
         return
 
-    # Admin-defined phrase rules remain active and take priority over AI.
+    # Правила-фрази, створені адміністраторами.
     with db() as c:
-        rules = c.execute("SELECT phrase,action,minutes FROM rules WHERE chat_id=?", (message.chat.id,)).fetchall()
+        rules = c.execute(
+            "SELECT phrase,action,minutes FROM rules WHERE chat_id=?",
+            (message.chat.id,)
+        ).fetchall()
+
     for rule in rules:
         if rule["phrase"] in text:
             try:
                 await message.delete()
             except (TelegramBadRequest, TelegramForbiddenError):
                 pass
+
             if rule["action"] == "warn":
-                await add_warning(bot, message.chat.id, user.id, user.mention_html(), f"заборонена фраза «{rule['phrase']}»")
+                await add_warning(
+                    bot, message.chat.id, user.id,
+                    user.mention_html(),
+                    f"заборонена фраза «{rule['phrase']}»"
+                )
+
             elif rule["action"] == "mute":
                 try:
-                    until = datetime.now(timezone.utc) + timedelta(minutes=int(rule["minutes"]))
-                    await bot.restrict_chat_member(message.chat.id, user.id,
-                        permissions=ChatPermissions(can_send_messages=False), until_date=until)
-                    await bot.send_message(message.chat.id,
-                        f"🔇 {user.mention_html()} отримав(ла) мут на {rule['minutes']} хв. Причина: заборонена фраза.", parse_mode="HTML")
+                    until = datetime.now(timezone.utc) + timedelta(
+                        minutes=int(rule["minutes"])
+                    )
+
+                    await bot.restrict_chat_member(
+                        message.chat.id,
+                        user.id,
+                        permissions=ChatPermissions(
+                            can_send_messages=False
+                        ),
+                        until_date=until
+                    )
+
+                    await bot.send_message(
+                        message.chat.id,
+                        f"🔇 {user.mention_html()} отримав(ла) "
+                        f"мут на {rule['minutes']} хв. "
+                        "Причина: заборонена фраза.",
+                        parse_mode="HTML"
+                    )
+
                 except (TelegramBadRequest, TelegramForbiddenError):
-                    await bot.send_message(message.chat.id, "Не вдалося видати мут. Перевір права Валика.")
+                    await bot.send_message(
+                        message.chat.id,
+                        "Не вдалося видати мут. Перевір права Валика."
+                    )
+
             elif rule["action"] == "ban":
                 try:
-                    await bot.ban_chat_member(message.chat.id, user.id)
-                    await bot.send_message(message.chat.id, f"⛔ {user.mention_html()} заблокований(а). Причина: заборонена фраза.", parse_mode="HTML")
+                    await bot.ban_chat_member(
+                        message.chat.id, user.id
+                    )
+
+                    await bot.send_message(
+                        message.chat.id,
+                        f"⛔ {user.mention_html()} заблокований(а). "
+                        "Причина: заборонена фраза.",
+                        parse_mode="HTML"
+                    )
+
                 except (TelegramBadRequest, TelegramForbiddenError):
-                    await bot.send_message(message.chat.id, "Не вдалося заблокувати учасника. Перевір права Валика.")
+                    await bot.send_message(
+                        message.chat.id,
+                        "Не вдалося заблокувати учасника. "
+                        "Перевір права Валика."
+                    )
+
             return
 
-    # AI context moderation runs for every ordinary text message when OPENAI_API_KEY is configured.
-    decision = await analyze_with_ai(message.chat.id, raw_text)
+    # Автоматична модерація через ШІ.
+    decision = await analyze_with_ai(
+        message.chat.id, raw_text
+    )
+
     if decision:
         action = decision.get("action", "ignore")
-        reason = (decision.get("reason") or "порушення правил чату")[:180]
+        reason = (
+            decision.get("reason") or "порушення правил чату"
+        )[:180]
         confidence = decision.get("confidence", "low")
-        await apply_ai_decision(message, bot, action, reason, confidence)
+
+        await apply_ai_decision(
+            message, bot, action, reason, confidence
+        )
+
+async def daily_top5_scheduler(bot: Bot):
+    tz = ZoneInfo("Europe/Kyiv")
+
+    while True:
+        now = datetime.now(tz)
+        tomorrow = now.date() + timedelta(days=1)
+        midnight = datetime.combine(
+            tomorrow,
+            datetime.min.time(),
+            tzinfo=tz
+        )
+
+        await asyncio.sleep(
+            max(1, (midnight - now).total_seconds())
+        )
+
+        yesterday = (
+            datetime.now(tz).date() - timedelta(days=1)
+        ).isoformat()
+
+        with db() as c:
+            chats = c.execute(
+                "SELECT DISTINCT chat_id FROM message_stats WHERE day_key=?",
+                (yesterday,)
+            ).fetchall()
+
+        for chat in chats:
+            chat_id = chat["chat_id"]
+
+            with db() as c:
+                rows = c.execute(
+                    """SELECT username, day_count
+                       FROM message_stats
+                       WHERE chat_id=? AND day_key=? AND day_count>0
+                       ORDER BY day_count DESC LIMIT 5""",
+                    (chat_id, yesterday)
+                ).fetchall()
+
+            if rows:
+                result = (
+                    "🏆 ТОП-5 НАЙАКТИВНІШИХ ЗА ВЧОРА\n\n"
+                    + "\n".join(
+                        f"{i}. {row['username']} — "
+                        f"{row['day_count']} повідомлень"
+                        for i, row in enumerate(rows, 1)
+                    )
+                )
+
+                try:
+                    await bot.send_message(chat_id, result)
+                except (TelegramBadRequest, TelegramForbiddenError):
+                    logger.warning(
+                        "Could not post daily top five in chat %s",
+                        chat_id
+                    )
 
 
 async def main():
     init_db()
     bot = Bot(TOKEN)
-    # Show the full command list to every group member.
-    # Admin-only handlers still enforce permissions with require_admin().
+
+    # Список команд для учасників групи.
+    # Адмінські команди все одно перевіряють права.
     await bot.set_my_commands(
         [
-            BotCommand(command="help", description="Показати список команд"),
-            BotCommand(command="rules", description="Правила чату"),
-            BotCommand(command="rule_add", description="Додати правило (адміни)"),
-            BotCommand(command="rule_list", description="Список правил (адміни)"),
-            BotCommand(command="rule_del", description="Видалити правило (адміни)"),
-            BotCommand(command="warn", description="Видати попередження (адміни)"),
-            BotCommand(command="warnings", description="Переглянути попередження (адміни)"),
-            BotCommand(command="resetwarns", description="Скинути попередження (адміни)"),
-            BotCommand(command="stats", description="Статистика (адміни)"),
-            BotCommand(command="giveaway", description="Запустити розіграш (адміни)"),
-            BotCommand(command="giveaway_end", description="Завершити звичайний розіграш (адміни)"),
-            BotCommand(command="activity_giveaway", description="Кнопки розіграшу за останнім повідомленням (адміни)"),
+            BotCommand(
+                command="help",
+                description="Показати список команд"
+            ),
+            BotCommand(
+                command="rules",
+                description="Правила чату"
+            ),
+            BotCommand(
+                command="rule_add",
+                description="Додати правило (адміни)"
+            ),
+            BotCommand(
+                command="rule_list",
+                description="Список правил (адміни)"
+            ),
+            BotCommand(
+                command="rule_del",
+                description="Видалити правило (адміни)"
+            ),
+            BotCommand(
+                command="warn",
+                description="Видати попередження (адміни)"
+            ),
+            BotCommand(
+                command="warnings",
+                description="Переглянути попередження (адміни)"
+            ),
+            BotCommand(
+                command="resetwarns",
+                description="Скинути попередження (адміни)"
+            ),
+            BotCommand(
+                command="stats",
+                description="Твоя статистика та топ чату"
+            ),
+            BotCommand(
+                command="giveaway",
+                description="Запустити розіграш (адміни)"
+            ),
+            BotCommand(
+                command="giveaway_end",
+                description="Завершити звичайний розіграш (адміни)"
+            ),
+            BotCommand(
+                command="activity_giveaway",
+                description="Кнопки розіграшу за останнім повідомленням (адміни)"
+            ),
         ],
         scope=BotCommandScopeAllGroupChats(),
     )
+
+    asyncio.create_task(daily_top5_scheduler(bot))
     await dp.start_polling(bot)
 
 
 if __name__ == "__main__":
     asyncio.run(main())
+
+    
