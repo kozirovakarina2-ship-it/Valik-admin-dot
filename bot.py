@@ -139,7 +139,7 @@ async def add_warning(bot: Bot, chat_id: int, user_id: int, mention: str, reason
             chat_id, f"⚠️ {mention}, попередження {count}/{WARN_LIMIT}. Причина: {reason}.",
             parse_mode="HTML",
         )
-        async def analyze_with_ai(chat_id: int, current_text: str):
+async def analyze_with_ai(chat_id: int, current_text: str):
     """Return a context-aware moderation decision; None if AI is not configured/fails."""
     if ai_client is None:
         return None
