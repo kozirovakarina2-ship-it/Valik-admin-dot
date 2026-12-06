@@ -93,6 +93,10 @@ def init_db():
             chat_id INTEGER, user_id INTEGER, username TEXT,
             total_count INTEGER DEFAULT 0, day_count INTEGER DEFAULT 0,
             day_key TEXT, PRIMARY KEY(chat_id, user_id))""")
+        c.execute("""CREATE TABLE IF NOT EXISTS daily_message_stats(
+            chat_id INTEGER, user_id INTEGER, username TEXT,
+            day_key TEXT, day_count INTEGER DEFAULT 0,
+            PRIMARY KEY(chat_id, user_id, day_key))""")
         c.execute("""CREATE TABLE IF NOT EXISTS daily_top5_sent(
             chat_id INTEGER, day_key TEXT,
             PRIMARY KEY(chat_id, day_key))""")
