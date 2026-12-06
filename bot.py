@@ -795,8 +795,11 @@ async def giveaway_end(message: Message, bot: Bot):
             (int(time.time()), g["id"])
         )
 
-    await message.reply(
-        "Завершую розіграш. Зачекай кілька секунд."
+        asyncio.create_task(
+        finish_giveaway(bot, g["id"], message.chat.id, 0)
+    )
+
+    await message.reply("Розіграш завершую просто зараз! 🏆")
     )
 
 
