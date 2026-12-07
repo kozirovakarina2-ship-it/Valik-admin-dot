@@ -381,12 +381,25 @@ async def manual_ban(message: Message, bot: Bot, command: CommandObject):
     target = message.reply_to_message.from_user if message.reply_to_message else None
     raw_id = (command.args or "").strip()
 
-    if target:
+        if target:
         target_id = target.id
     elif raw_id.isdigit():
         target_id = int(raw_id)
+    elif raw_id.startswith("@"):
+        username = raw_id[1:].lower()
+        with db() as c:
+            row = c.execute(
+                "SELECT user_id FROM known_users WHERE chat_id=? AND username=?",
+                (message.chat.id, username)
+            ).fetchone()
+
+        if not row:
+            await message.reply("Не знайшов цей нік. Користувач має хоча б раз написати в чаті.")
+            return
+
+        target_id = row["user_id"]
     else:
-        await message.reply("Відповідай на повідомлення учасника або напиши /ban TELEGRAM_ID.")
+        await message.reply("Використовуй /ban @нік або відповідай на повідомлення.")
         return
 
     if await is_admin(bot, message.chat.id, target_id):
