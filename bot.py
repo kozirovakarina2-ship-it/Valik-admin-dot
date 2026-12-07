@@ -130,23 +130,19 @@ async def add_warning(bot: Bot, chat_id: int, user_id: int, mention: str, reason
         c.execute("INSERT INTO moderation_log(chat_id,user_id,reason,created_at) VALUES(?,?,?,?)",
                   (chat_id, user_id, reason, int(time.time())))
 
-    if count >= WARN_LIMIT:
+      if count >= WARN_LIMIT:
         try:
-            until = datetime.now(timezone.utc) + timedelta(minutes=AUTO_MUTE_MINUTES)
-            await bot.restrict_chat_member(
-                chat_id, user_id,
-                permissions=ChatPermissions(can_send_messages=False),
-                until_date=until,
-            )
+            await bot.ban_chat_member(chat_id, user_id)
             with db() as c:
                 c.execute("UPDATE warnings SET count=0 WHERE chat_id=? AND user_id=?", (chat_id, user_id))
             await bot.send_message(
                 chat_id,
-                f"🔇 {mention} отримує мут на {AUTO_MUTE_MINUTES} хвилин за {WARN_LIMIT} попередження. Лічильник скинуто.",
+                f"⛔ {mention} назавжди заблокований(а) за {WARN_LIMIT} попередження. Лічильник скинуто.",
                 parse_mode="HTML",
             )
         except (TelegramBadRequest, TelegramForbiddenError):
-            await bot.send_message(chat_id, "Не вдалося видати мут. Перевір права Валика: обмежувати учасників.")
+            logger.exception("Automatic ban failed")
+            await bot.send_message(chat_id, "Не вдалося заблокувати учасника. Перевір право Валіка «Блокувати учасників».")
     else:
         await bot.send_message(
             chat_id, f"⚠️ {mention}, попередження {count}/{WARN_LIMIT}. Причина: {reason}.",
