@@ -1295,6 +1295,18 @@ async def main():
                 command="warn",
                 description="Видати попередження (адміни)"
             ),
+                        BotCommand(
+                command="ban",
+                description="Заблокувати учасника (адміни)"
+            ),
+            BotCommand(
+                command="unban",
+                description="Зняти бан (адміни)"
+            ),
+            BotCommand(
+                command="unmute",
+                description="Зняти мут (адміни)"
+            ),
             BotCommand(
                 command="warnings",
                 description="Переглянути попередження (адміни)"
