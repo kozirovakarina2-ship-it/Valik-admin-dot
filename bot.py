@@ -416,7 +416,7 @@ async def manual_unban(message: Message, bot: Bot, command: CommandObject):
         await message.reply(f"🔓 Бан з учасника {target_id} знято.")
     except (TelegramBadRequest, TelegramForbiddenError):
         await message.reply("Не вдалося зняти бан.")
-        @dp.message(Command("unmute"))
+@dp.message(Command("unmute"))
 async def manual_unmute(message: Message, bot: Bot, command: CommandObject):
     if not await require_admin(message, bot):
         return
