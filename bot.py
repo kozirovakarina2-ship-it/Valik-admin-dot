@@ -381,7 +381,7 @@ async def manual_ban(message: Message, bot: Bot, command: CommandObject):
     target = message.reply_to_message.from_user if message.reply_to_message else None
     raw_id = (command.args or "").strip()
 
-     if target:
+    if target:
         target_id = target.id
     elif raw_id.isdigit():
         target_id = int(raw_id)
