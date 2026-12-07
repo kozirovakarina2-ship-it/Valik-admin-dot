@@ -1342,7 +1342,8 @@ async def main():
             BotCommand(
                 command="rule_del",
                 description="Видалити правило (адміни)"
-                      BotCommand(
+             ),
+             BotCommand(
                 command="admin",
                 description="Панель модерації (адміни)"
             ),
