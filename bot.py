@@ -1015,7 +1015,17 @@ async def moderate(message: Message, bot: Bot):
 
     if not user or user.is_bot:
         return
-
+    with db() as c:
+        c.execute("""
+            INSERT INTO known_users(chat_id, user_id, username)
+            VALUES(?,?,?)
+            ON CONFLICT(chat_id,user_id)
+            DO UPDATE SET username=excluded.username
+        """, (
+            message.chat.id,
+            user.id,
+            user.username.lower() if user.username else None
+        ))
     raw_text = (message.text or message.caption or "").strip()
 
     if raw_text and not raw_text.startswith("/"):
