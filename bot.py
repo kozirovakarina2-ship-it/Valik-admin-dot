@@ -395,6 +395,58 @@ async def manual_ban(message: Message, bot: Bot, command: CommandObject):
         await message.reply(f"⛔ Учасника {target_id} заблоковано назавжди.")
     except (TelegramBadRequest, TelegramForbiddenError):
         await message.reply("Не вдалося видати бан. Перевір права Валіка.")
+@dp.message(Command("admin"))
+async def moderation_admin_panel(message: Message, bot: Bot):
+    if not await require_admin(message, bot):
+        return
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⛔ Видати бан", callback_data="mod_ban_help")],
+        [InlineKeyboardButton(text="🔓 Зняти бан", callback_data="mod_unban_help")],
+        [InlineKeyboardButton(text="🔊 Зняти мут", callback_data="mod_unmute_help")],
+    ])
+
+    await message.answer(
+        "🛡 ПАНЕЛЬ МОДЕРАЦІЇ\n\n"
+        "Обери потрібну дію. Можна відповісти на повідомлення учасника "
+        "або вказати його Telegram ID.",
+        reply_markup=keyboard,
+    )
+
+
+async def moderation_button_help(callback: CallbackQuery, hint: str):
+    if not callback.message or not await is_admin(
+        callback.bot, callback.message.chat.id, callback.from_user.id
+    ):
+        await callback.answer("Лише для адміністраторів чату.", show_alert=True)
+        return
+
+    await callback.answer()
+    await callback.message.answer(hint)
+
+
+@dp.callback_query(F.data == "mod_ban_help")
+async def mod_ban_help(callback: CallbackQuery):
+    await moderation_button_help(
+        callback,
+        "⛔ Щоб видати бан, відповідай на повідомлення командою /ban або напиши /ban TELEGRAM_ID."
+    )
+
+
+@dp.callback_query(F.data == "mod_unban_help")
+async def mod_unban_help(callback: CallbackQuery):
+    await moderation_button_help(
+        callback,
+        "🔓 Щоб зняти бан, відповідай на повідомлення командою /unban або напиши /unban TELEGRAM_ID."
+    )
+
+
+@dp.callback_query(F.data == "mod_unmute_help")
+async def mod_unmute_help(callback: CallbackQuery):
+    await moderation_button_help(
+        callback,
+        "🔊 Щоб зняти мут, відповідай на повідомлення командою /unmute або напиши /unmute TELEGRAM_ID."
+    )
 @dp.message(Command("unban"))
 async def manual_unban(message: Message, bot: Bot, command: CommandObject):
     if not await require_admin(message, bot):
