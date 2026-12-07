@@ -130,7 +130,7 @@ async def add_warning(bot: Bot, chat_id: int, user_id: int, mention: str, reason
         c.execute("INSERT INTO moderation_log(chat_id,user_id,reason,created_at) VALUES(?,?,?,?)",
                   (chat_id, user_id, reason, int(time.time())))
 
-      if count >= WARN_LIMIT:
+    if count >= WARN_LIMIT:
         try:
             await bot.ban_chat_member(chat_id, user_id)
             with db() as c:
