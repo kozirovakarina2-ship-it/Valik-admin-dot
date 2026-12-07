@@ -108,6 +108,12 @@ def init_db():
             last_mention TEXT,
             last_message_at REAL
         )""")
+        c.execute("""CREATE TABLE IF NOT EXISTS known_users(
+            chat_id INTEGER,
+            user_id INTEGER,
+            username TEXT,
+            PRIMARY KEY(chat_id, user_id)
+        )""")
 async def is_admin(bot: Bot, chat_id: int, user_id: int) -> bool:
     member = await bot.get_chat_member(chat_id, user_id)
     return member.status in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.CREATOR)
