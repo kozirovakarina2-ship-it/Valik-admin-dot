@@ -395,6 +395,27 @@ async def manual_ban(message: Message, bot: Bot, command: CommandObject):
         await message.reply(f"⛔ Учасника {target_id} заблоковано назавжди.")
     except (TelegramBadRequest, TelegramForbiddenError):
         await message.reply("Не вдалося видати бан. Перевір права Валіка.")
+@dp.message(Command("unban"))
+async def manual_unban(message: Message, bot: Bot, command: CommandObject):
+    if not await require_admin(message, bot):
+        return
+
+    target = message.reply_to_message.from_user if message.reply_to_message else None
+    raw_id = (command.args or "").strip()
+
+    if target:
+        target_id = target.id
+    elif raw_id.isdigit():
+        target_id = int(raw_id)
+    else:
+        await message.reply("Відповідай на повідомлення або напиши /unban TELEGRAM_ID.")
+        return
+
+    try:
+        await bot.unban_chat_member(message.chat.id, target_id, only_if_banned=True)
+        await message.reply(f"🔓 Бан з учасника {target_id} знято.")
+    except (TelegramBadRequest, TelegramForbiddenError):
+        await message.reply("Не вдалося зняти бан.")
 @dp.message(Command("warn"))
 async def manual_warn(message: Message, bot: Bot):
     if not await require_admin(message, bot):
