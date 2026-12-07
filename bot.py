@@ -416,6 +416,42 @@ async def manual_unban(message: Message, bot: Bot, command: CommandObject):
         await message.reply(f"🔓 Бан з учасника {target_id} знято.")
     except (TelegramBadRequest, TelegramForbiddenError):
         await message.reply("Не вдалося зняти бан.")
+        @dp.message(Command("unmute"))
+async def manual_unmute(message: Message, bot: Bot, command: CommandObject):
+    if not await require_admin(message, bot):
+        return
+
+    target = message.reply_to_message.from_user if message.reply_to_message else None
+    raw_id = (command.args or "").strip()
+
+    if target:
+        target_id = target.id
+    elif raw_id.isdigit():
+        target_id = int(raw_id)
+    else:
+        await message.reply("Відповідай на повідомлення або напиши /unmute TELEGRAM_ID.")
+        return
+
+    try:
+        await bot.restrict_chat_member(
+            message.chat.id,
+            target_id,
+            permissions=ChatPermissions(
+                can_send_messages=True,
+                can_send_audios=True,
+                can_send_documents=True,
+                can_send_photos=True,
+                can_send_videos=True,
+                can_send_video_notes=True,
+                can_send_voice_notes=True,
+                can_send_polls=True,
+                can_send_other_messages=True,
+                can_add_web_page_previews=True,
+            ),
+        )
+        await message.reply(f"🔊 Мут з учасника {target_id} знято.")
+    except (TelegramBadRequest, TelegramForbiddenError):
+        await message.reply("Не вдалося зняти мут.")
 @dp.message(Command("warn"))
 async def manual_warn(message: Message, bot: Bot):
     if not await require_admin(message, bot):
