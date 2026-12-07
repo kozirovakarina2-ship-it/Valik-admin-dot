@@ -367,7 +367,34 @@ def build_public_rules(chat_id: int) -> str:
 async def public_rules(message: Message):
     await message.answer(build_public_rules(message.chat.id))
 
+@dp.message(Command("ban"))
+async def manual_ban(message: Message, bot: Bot, command: CommandObject):
+    if not await require_admin(message, bot):
+        return
 
+    target = message.reply_to_message.from_user if message.reply_to_message else None
+    raw_id = (command.args or "").strip()
+
+    if target:
+        target_id = target.id
+    elif raw_id.isdigit():
+        target_id = int(raw_id)
+    else:
+        await message.reply("Відповідай на повідомлення учасника або напиши /ban TELEGRAM_ID.")
+        return
+
+    if await is_admin(bot, message.chat.id, target_id):
+        await message.reply("Адміністратора не можна заблокувати.")
+        return
+
+    try:
+        await bot.ban_chat_member(message.chat.id, target_id)
+        with db() as c:
+            c.execute("UPDATE warnings SET count=0 WHERE chat_id=? AND user_id=?",
+                      (message.chat.id, target_id))
+        await message.reply(f"⛔ Учасника {target_id} заблоковано назавжди.")
+    except (TelegramBadRequest, TelegramForbiddenError):
+        await message.reply("Не вдалося видати бан. Перевір права Валіка.")
 @dp.message(Command("warn"))
 async def manual_warn(message: Message, bot: Bot):
     if not await require_admin(message, bot):
